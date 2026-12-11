@@ -1,0 +1,39 @@
+# Ordo distribution repository hygiene — local scratch and secrets only.
+# Published artifacts, manifest, checksums, licence notices and consumer
+# documentation are intentional content and must stay tracked (OFF-04 negative controls).
+
+# --- Temporary files, staging and logs ---
+*.tmp
+*.log
+/staging/
+.staging/
+publish-staging/
+
+# --- Local caches ---
+.cache/
+__pycache__/
+.pytest_cache/
+.node/
+
+# --- Development tooling (not distributed) ---
+node_modules/
+venv/
+.venv/
+
+# --- IDE and OS metadata ---
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# --- Credentials, private keys and local configuration ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.token
+credentials.json
+secrets/
