@@ -54,6 +54,10 @@ async function copyDirContents(srcDir: string, destDir: string, promises: Array<
 }
 
 export const buildPublic = task(require.main === module, __filename)(async (span) => {
+  const addonDir = path.join(PUBLIC_DIR, 'Addon');
+  await fsp.rm(addonDir, { recursive: true, force: true });
+  await fsp.cp(path.join(ROOT_DIR, 'Addon'), addonDir, { recursive: true });
+
   await span.traceChild('copy rest of the files', SpanCategory.FsWrite).traceAsyncFn(async () => {
     const p: Array<Promise<any>> = [];
 
@@ -715,7 +719,8 @@ function generateHtml(tree: TreeTypeArray) {
       </head>
       <body>
         <main class="container">
-          <h1>Sukka Ruleset Server</h1>
+          <h1>Ordo · Sukka Ruleset</h1>
+          <p><a href="https://github.com/Noctordo/Ordo/tree/dev">Ordo source</a> · Personal rules in Addon</p>
           <p>
             Made by <a href="https://skk.moe">Sukka</a> | <a href="https://github.com/SukkaW/Surge/">Source @ GitHub</a> | Licensed under <a href="/LICENSE" target="_blank">AGPL-3.0</a>
           </p>
