@@ -1,249 +1,76 @@
 name: Build
 on:
   push:
-    branches:
-      - master
-  pull_request:
-  schedule:
-    - cron: "17 5 * * *" # Runs at 05:17 UTC
-    - cron: "17 17 * * *" # Runs at 17:17 UTC
+    branches: [dev]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ordo-pages
+  cancel-in-progress: false
 
 jobs:
   build:
-    name: Build
+    if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-24.04-arm
-
     steps:
-      - uses: smorimoto/tune-github-hosted-runner-network@v1
-        # https://github.com/actions/runner-images/issues/1187
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Grab Building Folder
-        id: ramdisk
-        run: |
-          echo "build_dir=previous-build-${{ github.run_id }}-${{ github.run_number }}" >> $GITHUB_OUTPUT
-      - name: Get current date
-        id: date
-        run: |
-          echo "date=$(date +'%Y-%m-%d %H:%M:%S')" >> $GITHUB_OUTPUT
-          echo "year=$(date +'%Y')" >> $GITHUB_OUTPUT
-          echo "month=$(date +'%m')" >> $GITHUB_OUTPUT
-          echo "day=$(date +'%d')" >> $GITHUB_OUTPUT
-          echo "hour=$(date +'%H')" >> $GITHUB_OUTPUT
-          echo "minute=$(date +'%M')" >> $GITHUB_OUTPUT
-          echo "second=$(date +'%S')" >> $GITHUB_OUTPUT
-      # Download previous build and restore cache.db in the background,
-      # while the Node.js toolchain is set up in the foreground
-      - name: Download Previous Build
-        id: download_previous_build
-        uses: actions/checkout@v7
-        background: true
+      - uses: actions/checkout@v7
         with:
           repository: SukkaLab/ruleset.skk.moe
-          # during a race condition the dist repo may be private, use token to clone
-          token: ${{ secrets.GIT_TOKEN }}
+          path: public
           persist-credentials: false
-          filter: "tree:0" # we don't care about git history here
-          fetch-tags: false
-          path: ${{ steps.ramdisk.outputs.build_dir }}
-      - name: Restore cache.db
-        uses: actions/cache/restore@v6
-        id: cache-db-restore
-        background: true
+      - uses: actions/setup-node@v6
         with:
-          path: |
-            .cache
-          key: ${{ runner.os }}-v3-${{ steps.date.outputs.year }}-${{ steps.date.outputs.month }}-${{ steps.date.outputs.day }} ${{ steps.date.outputs.hour }}:${{ steps.date.outputs.minute }}:${{ steps.date.outputs.second }}
-          # If source files changed but packages didn't, rebuild from a prior cache.
-          restore-keys: |
-            ${{ runner.os }}-v3-${{ steps.date.outputs.year }}-${{ steps.date.outputs.month }}-${{ steps.date.outputs.day }} ${{ steps.date.outputs.hour }}:${{ steps.date.outputs.minute }}:
-            ${{ runner.os }}-v3-${{ steps.date.outputs.year }}-${{ steps.date.outputs.month }}-${{ steps.date.outputs.day }} ${{ steps.date.outputs.hour }}:
-            ${{ runner.os }}-v3-${{ steps.date.outputs.year }}-${{ steps.date.outputs.month }}-${{ steps.date.outputs.day }}
-            ${{ runner.os }}-v3-${{ steps.date.outputs.year }}-${{ steps.date.outputs.month }}-
-            ${{ runner.os }}-v3-${{ steps.date.outputs.year }}-
-            ${{ runner.os }}-v3-
-      # Set up pnpm and Node.js in parallel; both must finish before pnpm runs.
-      - name: Set up pnpm
-        id: setup_pnpm
-        uses: pnpm/setup@v2
-        background: true
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: pnpm/setup@v2
         with:
           install: false
-          cache: true
-      - name: Set up Node.js
-        id: setup_node
-        uses: actions/setup-node@v6
-        background: true
-        with:
-          node-version-file: ".node-version"
-          package-manager-cache: false
-      - wait: [setup_pnpm, setup_node]
-      - run: pnpm config set --location=global minimumReleaseAge 0
-      - run: pnpm install
-      # Foreground pnpm + Node.js setup complete, ensure previous build and cache.db are ready
-      - wait: [download_previous_build, cache-db-restore]
-      # Double check build folder before starting build
-      - name: Setup build folder
-        run: |
-          if [ ! -d ${{ steps.ramdisk.outputs.build_dir }}/.git ]; then
-            echo ".git not found"
-            exit 1
-          fi
-          rm -rf "${{ steps.ramdisk.outputs.build_dir }}/.git"
-
-          if [ ! -d ${{ steps.ramdisk.outputs.build_dir }}/List ]; then
-            echo "List not found"
-            exit 1
-          fi
-          echo "public directory is ready: ${{ steps.ramdisk.outputs.build_dir }}"
-      - run: pnpm run build
-        env:
-          PUBLIC_DIR: ${{ steps.ramdisk.outputs.build_dir }}
-      - name: Pre-deploy check
-        # If the public directory doesn't exist, the build should fail.
-        # If the public directory is empty, the build should fail.
-        run: |
-          if [ ! -d ${{ steps.ramdisk.outputs.build_dir }} ]; then
-            echo "public directory not found"
-            exit 1
-          fi
-          if [ ! "$(ls -A ${{ steps.ramdisk.outputs.build_dir }})" ]; then
-            echo "public directory is empty"
-            exit 1
-          fi
-          if [ ! -f .BUILD_FINISHED ]; then
-            echo ".BUILD_FINISHED not found"
-            exit 1
-          fi
-          echo "public directory is ready: ${{ steps.ramdisk.outputs.build_dir }}"
-      # Upload artifact and save cache.db in parallel
+      - run: |
+          test -d public/List
+          rm -rf public/.git
+          pnpm config set --location=global minimumReleaseAge 0
+          pnpm install --frozen-lockfile
+          pnpm run build
+          test -f .BUILD_FINISHED
+          test -s public/index.html
+          test -s public/List/ip/china_ip.conf
+          test ! -e public/_worker.js
       - uses: actions/upload-artifact@v7
-        id: upload_build_artifact
-        background: true
         with:
-          name: build-artifact-${{ github.sha }}-${{ github.run_number }}
-          path: ${{ steps.ramdisk.outputs.build_dir }}
-          if-no-files-found: error
+          name: rules
+          path: public/
           retention-days: 1
-          compression-level: 4
-          include-hidden-files: false
-      - name: Cache cache.db
-        if: always()
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            .cache
-          key: ${{ runner.os }}-v3-${{ steps.date.outputs.year }}-${{ steps.date.outputs.month }}-${{ steps.date.outputs.day }} ${{ steps.date.outputs.hour }}:${{ steps.date.outputs.minute }}:${{ steps.date.outputs.second }}
-      - wait: upload_build_artifact
-
-  diff_deployment_on_pr:
-    if: github.ref != 'refs/heads/master'
-    needs:
-      - build
-    name: Diff output
-    runs-on: ubuntu-slim
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: build-artifact-${{ github.sha }}-${{ github.run_number }}
-          path: public
-      - name: Diff
-        run: |
-          git clone --filter=tree:0 --no-tags https://${GH_USER}:${GH_TOKEN}@github.com/SukkaLab/ruleset.skk.moe.git ./deploy-git >/dev/null 2>&1
-          cd ./deploy-git
-          git fetch origin master >/dev/null 2>&1
-          rm -rf ./*
-          cp -rf ../public/* ./
-          git --no-pager diff --minimal
-        env:
-          GH_USER: ${{ secrets.GIT_USER }}
-          GH_TOKEN: ${{ secrets.GIT_TOKEN }}
 
   deploy:
-    needs:
-      - build
-    name: Deploy
-    if: github.ref == 'refs/heads/master'
-    runs-on: ubuntu-slim
-    env:
-      WRANGLER_VERSION: "4.156.1"
+    needs: build
+    runs-on: ubuntu-latest
     steps:
-      # Download the artifact in the background while the deployment marker is prepared
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
       - uses: actions/download-artifact@v8
-        id: download_build_artifact
-        background: true
         with:
-          name: build-artifact-${{ github.sha }}-${{ github.run_number }}
+          name: rules
           path: public
-      - name: Prepare deployment marker
-        id: deploy_marker
-        run: |
-          echo "marker_content=${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> $GITHUB_OUTPUT
-      # Wait for the artifact to be downloaded before deploying
-      - wait: download_build_artifact
-      - name: Write deployment marker
-        run: |
-          echo "${{ steps.deploy_marker.outputs.marker_content }}" > public/deploy-check.txt
-      # Deploy to Cloudflare, GitLab, and GitHub in parallel
-      - name: Upload Dist to GitHub
-        id: upload_dist_to_github
-        uses: $/.github/actions/upload-dist-to-github
-        background: true
-        with:
-          gh-email: ${{ secrets.GIT_EMAIL }}
-          gh-user: ${{ secrets.GIT_USER }}
-          gh-token: ${{ secrets.GIT_TOKEN }}
-          marker: ${{ steps.deploy_marker.outputs.marker_content }}
-      - name: Deploy to Cloudflare Pages
-        id: deploy_cloudflare
-        uses: $/.github/actions/deploy-cloudflare-pages
-        background: true
-        with:
-          api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          wrangler-version: ${{ env.WRANGLER_VERSION }}
-          marker: ${{ steps.deploy_marker.outputs.marker_content }}
-      - name: Upload Dist to GitLab
-        id: deploy_gitlab
-        background: true
-        run: |
-          git clone --filter=tree:0 --no-tags https://${GITLAB_TOKEN_NAME}:${GITLAB_TOKEN}@gitlab.com/SukkaW/ruleset.skk.moe.git ./deploy-git-gitlab
-          cd ./deploy-git-gitlab
-          git config push.default matching
-          git config user.email "${GITLAB_EMAIL}"
-          git config user.name "${GITLAB_USER}"
-          rm -rf ./*
-          cp -rf ../public/* ./
-          git add --all .
-          git commit -m "deploy: https://github.com/SukkaW/Surge/commit/${GITHUB_SHA}"
-          git push --quiet --force origin HEAD:master
-          cd ..
-          rm -rf ./deploy-git-gitlab
+      - name: Create Pages project once and deploy
         env:
-          GITLAB_EMAIL: ${{ secrets.GITLAB_EMAIL }}
-          GITLAB_USER: ${{ secrets.GITLAB_USER }}
-          GITLAB_TOKEN_NAME: ${{ secrets.GITLAB_TOKEN_NAME }}
-          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
-
-      # We wait for GitHub Dist to be deployed and served before archiving it
-      - wait: upload_dist_to_github
-      - name: Archive dist repo
-        if: always() && steps.upload_dist_to_github.outcome == 'success'
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT: noctordo-ordo
         run: |
-          gh repo archive SukkaLab/ruleset.skk.moe --yes
-        env:
-          GH_TOKEN: ${{ secrets.GIT_TOKEN }}
-
-      - wait-all:
-
-      - name: Remove build artifact
-        uses: geekyeggo/delete-artifact@v6
-        with:
-          name: build-artifact-${{ github.sha }}-${{ github.run_number }}
-          failOnError: false
+          set -euo pipefail
+          : "${CLOUDFLARE_API_TOKEN:?Missing Pages token}" "${CLOUDFLARE_ACCOUNT_ID:?Missing account ID}"
+          url="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$PROJECT"
+          status=$(curl -sS -o project.json -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$url")
+          case "$status" in
+            404) npx --yes wrangler@4.156.1 pages project create "$PROJECT" --production-branch dev ;;
+            200) jq -e '.result.production_branch == "dev"' project.json ;;
+            *) jq '.errors' project.json; exit 1 ;;
+          esac
+          npx --yes wrangler@4.156.1 pages deploy public --project-name "$PROJECT" --branch dev --commit-hash "$GITHUB_SHA"
